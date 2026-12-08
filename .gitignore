@@ -1,0 +1,7 @@
+dist/
+*.so
+*.dylib
+*.dll
+*.h
+go.work
+.DS_Store

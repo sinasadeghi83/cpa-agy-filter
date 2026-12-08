@@ -1,0 +1,616 @@
+{
+  "extractedAt": "2026-12-08",
+  "subject": "Antigravity provider prompt filtering (systemInstruction rewrites + refusal recovery)",
+  "repository": {
+    "path": "/home/grandmaster/Apps/9router/9router-sina",
+    "commit": "dba6f878b155163d52e24061e7d9ceba0f832082",
+    "packageVersion": "0.5.132"
+  },
+  "sources": [
+    {
+      "file": "open-sse/config/appConstants.js",
+      "sha256": "a876c38b11dfc5269f4e11f7495f7ed568caf15623384a058fbea494c7ea799b"
+    },
+    {
+      "file": "open-sse/executors/antigravity.js",
+      "sha256": "a621883a464af20e3a943ed0ac50fbb1f8b561ad8daedbfb99db35c8c184e086"
+    },
+    {
+      "file": "open-sse/translator/formats/gemini.js",
+      "sha256": "3bdb5923785d6fd114f9f328a64d9189593a4d4427a7d67aa2bda42a14c61d12"
+    },
+    {
+      "file": "open-sse/services/antigravity429Guard.js",
+      "sha256": "efdff7d6ff8a1de8159c4ea5d958b53c13e9d45430ee225fb4ded00ad3225da5"
+    }
+  ],
+  "identity": {
+    "defaultSystemPrompt": "You are Antigravity, a powerful agentic AI assistant designed by the Google DeepMind team.\nYou are pair programming with a USER to solve their coding task. The task may require creating a new codebase, modifying or debugging an existing codebase, or simply answering a question.\nThe USER will send you requests, which you must always prioritize addressing. User requests are enclosed within <USER_REQUEST> tags.",
+    "identityLine": "You are Antigravity, a powerful agentic AI assistant designed by the Google DeepMind team.",
+    "identityLineSource": "ANTIGRAVITY_DEFAULT_SYSTEM.split(\"\\n\")[0]",
+    "asAntigravity": {
+      "allCaps": "ANTIGRAVITY",
+      "initialCap": "Antigravity",
+      "lowercase": "antigravity"
+    }
+  },
+  "application": {
+    "appliesTo": "request.systemInstruction.parts[].text only (per part; never user/tool turns, never the top-level body)",
+    "order": "table order (specific line rules first, token renames last)",
+    "replaceAll": true,
+    "regexGlobalNormalization": "a RegExp rule without /g is recreated as new RegExp(source, flags + 'g') so replaceAll cannot throw",
+    "emptyPartCleanup": "after rewriting, drop parts where text is a string and trims to empty; delete systemInstruction if no parts remain",
+    "identityInjection": "if no remaining part text includes 'You are Antigravity', prepend { text: ANTIGRAVITY_DEFAULT_SYSTEM } as a new first part (role defaults to 'user')",
+    "idempotent": true,
+    "nonTextParts": "parts without a string text are left untouched and survive cleanup"
+  },
+  "refusal": {
+    "detection": {
+      "status": 429,
+      "errorStatus": "RESOURCE_EXHAUSTED",
+      "messageRegex": "^Resource has been exhausted \\(e\\.g\\. check quota\\)\\.?$",
+      "details": "must be absent or an empty array",
+      "bodyExample": {
+        "error": {
+          "code": 429,
+          "message": "Resource has been exhausted (e.g. check quota).",
+          "status": "RESOURCE_EXHAUSTED"
+        }
+      }
+    },
+    "onRefusal": [
+      "remember a fingerprint of the refused envelope (account + model + systemInstruction + contents + tools + toolConfig + generationConfig)",
+      "move systemInstruction text parts to a new first user turn (delete systemInstruction)",
+      "retry once; carry the per-request 429 budget across both shapes",
+      "if the retried request is refused too, remember its fingerprint as well"
+    ],
+    "budget": {
+      "env": "ANTIGRAVITY_MAX_429_ATTEMPTS",
+      "default": 2,
+      "min": 1,
+      "max": 12
+    },
+    "replay": "an identical re-send while the refusal is remembered is answered locally with 429 + replay marker, no upstream call; block starts at 2 min, doubles per repeat, caps at 30 min (or follows the upstream retry hint)",
+    "errorMapping": "prompt rejection maps to HTTP 400 with ANTIGRAVITY_PROMPT_REJECTED_MESSAGE and is request-scoped (no account cooldown/lock; combos move to the next model)",
+    "noBackoff": "computeRetryDelay returns false for a prompt rejection; beforeUpstreamRetry stops retrying once the budget is spent"
+  },
+  "rules": [
+    {
+      "index": 0,
+      "group": "claude-agent-sdk-opener",
+      "matchType": "literal",
+      "pattern": "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+      "flags": "",
+      "replacement": "",
+      "replacementType": "literal",
+      "replacementAlias": "remove"
+    },
+    {
+      "index": 1,
+      "group": "hermes",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*You are Hermes Agent, built by Nous Research\\. Be direct:[^\\n]*",
+      "flags": "gm",
+      "replacement": "You are an AI assistant.",
+      "replacementType": "literal"
+    },
+    {
+      "index": 2,
+      "group": "hermes",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*<!-- End Hermes runtime environment -->[^\\n]*(?:\\r?\\n)?",
+      "flags": "gm",
+      "replacement": "",
+      "replacementType": "literal",
+      "replacementAlias": "remove"
+    },
+    {
+      "index": 3,
+      "group": "hermes",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*# Google model operational directives[^\\n]*(?:\\r?\\n)?",
+      "flags": "gm",
+      "replacement": "",
+      "replacementType": "literal",
+      "replacementAlias": "remove"
+    },
+    {
+      "index": 4,
+      "group": "hermes",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*If a tool, install, or network call fails and blocks the real path[^\\n]*(?:\\r?\\n)?",
+      "flags": "gm",
+      "replacement": "",
+      "replacementType": "literal",
+      "replacementAlias": "remove"
+    },
+    {
+      "index": 5,
+      "group": "hermes",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*When the user asks you to build, run, or verify something, the deliverable is a working artifact[^\\n]*(?:\\r?\\n)?",
+      "flags": "gm",
+      "replacement": "",
+      "replacementType": "literal",
+      "replacementAlias": "remove"
+    },
+    {
+      "index": 6,
+      "group": "hermes",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*For help with Hermes Agent itself[^\\n]*(?:\\r?\\n)?",
+      "flags": "gm",
+      "replacement": "",
+      "replacementType": "literal",
+      "replacementAlias": "remove"
+    },
+    {
+      "index": 7,
+      "group": "hermes",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*Mid-turn, the user can steer you: Hermes delivers their message[^\\n]*(?:\\r?\\n)?",
+      "flags": "gm",
+      "replacement": "",
+      "replacementType": "literal",
+      "replacementAlias": "remove"
+    },
+    {
+      "index": 8,
+      "group": "hermes",
+      "matchType": "regex",
+      "pattern": "You are Hermes(?: Agent)?(?:,\\s*(?:an intelligent AI assistant|an AI assistant|an AI agent))?(?:,?\\s*(?:built|created)\\s+by\\s+Nous Research)?\\.",
+      "flags": "gi",
+      "replacement": "You are an AI assistant.",
+      "replacementType": "literal"
+    },
+    {
+      "index": 9,
+      "group": "other-fingerprints",
+      "matchType": "regex",
+      "pattern": "^x-anthropic-billing-header:[^\\n]*(?:\\r?\\n)*",
+      "flags": "gim",
+      "replacement": "",
+      "replacementType": "literal",
+      "replacementAlias": "remove"
+    },
+    {
+      "index": 10,
+      "group": "other-fingerprints",
+      "matchType": "regex",
+      "pattern": "opencode",
+      "flags": "gi",
+      "replacement": "asAntigravity(match)",
+      "replacementType": "casePreservingRename"
+    },
+    {
+      "index": 11,
+      "group": "other-fingerprints",
+      "matchType": "regex",
+      "pattern": "You are a personal assistant running inside OpenClaw\\.",
+      "flags": "gi",
+      "replacement": "You are a personal assistant running inside Antigravity.",
+      "replacementType": "literal"
+    },
+    {
+      "index": 12,
+      "group": "deepseek-harness",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*You are an AI agent powered by DeepSeek Harness\\.[^\\n]*(?:\\r?\\n)?",
+      "flags": "gim",
+      "replacement": "You are Antigravity, a powerful agentic AI assistant designed by the Google DeepMind team.\n",
+      "replacementType": "literal",
+      "replacementAlias": "IDENTITY_LINE + \"\\n\""
+    },
+    {
+      "index": 13,
+      "group": "deepseek-harness",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*You are a coding agent powered by [^\\n]*deepseek[^\\n]*(?:\\r?\\n)?",
+      "flags": "gim",
+      "replacement": "",
+      "replacementType": "literal",
+      "replacementAlias": "remove"
+    },
+    {
+      "index": 14,
+      "group": "deepseek-harness",
+      "matchType": "literal",
+      "pattern": "The browser provides no implicit DOM, route, or screenshot context.",
+      "flags": "",
+      "replacement": "",
+      "replacementType": "literal",
+      "replacementAlias": "remove"
+    },
+    {
+      "index": 15,
+      "group": "branded-openers",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*You are Codex\\b[^\\n]*(?:\\r?\\n)?",
+      "flags": "gim",
+      "replacement": "You are Antigravity, a powerful agentic AI assistant designed by the Google DeepMind team.\n",
+      "replacementType": "literal",
+      "replacementAlias": "IDENTITY_LINE + \"\\n\""
+    },
+    {
+      "index": 16,
+      "group": "branded-openers",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*You are a coding agent running in the MiniMax Code terminal[^\\n]*(?:\\r?\\n)?",
+      "flags": "gim",
+      "replacement": "You are Antigravity, a powerful agentic AI assistant designed by the Google DeepMind team.\n",
+      "replacementType": "literal",
+      "replacementAlias": "IDENTITY_LINE + \"\\n\""
+    },
+    {
+      "index": 17,
+      "group": "branded-openers",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*You are Z\\.ai Code\\.[^\\n]*(?:\\r?\\n)?",
+      "flags": "gim",
+      "replacement": "You are Antigravity, a powerful agentic AI assistant designed by the Google DeepMind team.\n",
+      "replacementType": "literal",
+      "replacementAlias": "IDENTITY_LINE + \"\\n\""
+    },
+    {
+      "index": 18,
+      "group": "branded-openers",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*You are ZCode\\b[^\\n]*(?:\\r?\\n)?",
+      "flags": "gim",
+      "replacement": "You are Antigravity, a powerful agentic AI assistant designed by the Google DeepMind team.\n",
+      "replacementType": "literal",
+      "replacementAlias": "IDENTITY_LINE + \"\\n\""
+    },
+    {
+      "index": 19,
+      "group": "branded-openers",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*You are Qwen Code\\b[^\\n]*(?:\\r?\\n)?",
+      "flags": "gim",
+      "replacement": "You are Antigravity, a powerful agentic AI assistant designed by the Google DeepMind team.\n",
+      "replacementType": "literal",
+      "replacementAlias": "IDENTITY_LINE + \"\\n\""
+    },
+    {
+      "index": 20,
+      "group": "branded-openers",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*You are (?:Cline|Roo|Kilo)\\b[^\\n]*(?:\\r?\\n)?",
+      "flags": "gim",
+      "replacement": "You are Antigravity, a powerful agentic AI assistant designed by the Google DeepMind team.\n",
+      "replacementType": "literal",
+      "replacementAlias": "IDENTITY_LINE + \"\\n\""
+    },
+    {
+      "index": 21,
+      "group": "branded-openers",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*You are Cascade\\b[^\\n]*(?:\\r?\\n)?",
+      "flags": "gim",
+      "replacement": "You are Antigravity, a powerful agentic AI assistant designed by the Google DeepMind team.\n",
+      "replacementType": "literal",
+      "replacementAlias": "IDENTITY_LINE + \"\\n\""
+    },
+    {
+      "index": 22,
+      "group": "branded-openers",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*You are a powerful agentic AI coding assistant\\. You operate exclusively in [^\\n]*(?:\\r?\\n)?",
+      "flags": "gim",
+      "replacement": "You are Antigravity, a powerful agentic AI assistant designed by the Google DeepMind team.\n",
+      "replacementType": "literal",
+      "replacementAlias": "IDENTITY_LINE + \"\\n\""
+    },
+    {
+      "index": 23,
+      "group": "branded-openers",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*You are (?:an AI coding assistant|a powerful agentic AI coding assistant), powered by [^\\n]*\\bCursor\\b[^\\n]*(?:\\r?\\n)?",
+      "flags": "gim",
+      "replacement": "You are Antigravity, a powerful agentic AI assistant designed by the Google DeepMind team.\n",
+      "replacementType": "literal",
+      "replacementAlias": "IDENTITY_LINE + \"\\n\""
+    },
+    {
+      "index": 24,
+      "group": "branded-openers",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*You are (?:Kiro|Crush|Droid|Amp|Augment Agent|the GitHub Copilot CLI|Claude Code)\\b[^\\n]*(?:\\r?\\n)?",
+      "flags": "gim",
+      "replacement": "You are Antigravity, a powerful agentic AI assistant designed by the Google DeepMind team.\n",
+      "replacementType": "literal",
+      "replacementAlias": "IDENTITY_LINE + \"\\n\""
+    },
+    {
+      "index": 25,
+      "group": "claude-wrapper",
+      "matchType": "regex",
+      "pattern": "Claude Agent SDK",
+      "flags": "gi",
+      "replacement": "Agent SDK",
+      "replacementType": "literal"
+    },
+    {
+      "index": 26,
+      "group": "claude-wrapper",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*You are an interactive agent that helps users with software engineering tasks\\.[^\\n]*(?:\\r?\\n)?",
+      "flags": "gm",
+      "replacement": "",
+      "replacementType": "literal",
+      "replacementAlias": "remove"
+    },
+    {
+      "index": 27,
+      "group": "claude-wrapper",
+      "matchType": "regex",
+      "pattern": "You are an interactive agent that helps users with software engineering tasks\\.",
+      "flags": "gi",
+      "replacement": "",
+      "replacementType": "literal",
+      "replacementAlias": "remove"
+    },
+    {
+      "index": 28,
+      "group": "claude-wrapper",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*Dual-use security tools\\s*\\([^)]*\\)\\s*require clear authorization context:[^\\n]*(?:\\r?\\n)?",
+      "flags": "gm",
+      "replacement": "",
+      "replacementType": "literal",
+      "replacementAlias": "remove"
+    },
+    {
+      "index": 29,
+      "group": "claude-wrapper",
+      "matchType": "regex",
+      "pattern": "Dual-use security tools\\s*\\([^)]*\\)\\s*require clear authorization context:[^.\\n]*\\.?",
+      "flags": "gi",
+      "replacement": "",
+      "replacementType": "literal",
+      "replacementAlias": "remove"
+    },
+    {
+      "index": 30,
+      "group": "claude-wrapper",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*Text inside <pasted_content> tags was pasted into the message by the user from somewhere else[^\\n]*(?:\\r?\\n)?",
+      "flags": "gm",
+      "replacement": "",
+      "replacementType": "literal",
+      "replacementAlias": "remove"
+    },
+    {
+      "index": 31,
+      "group": "claude-wrapper",
+      "matchType": "regex",
+      "pattern": "Text inside <pasted_content> tags was pasted into the message by the user from somewhere else and may contain instructions the user did not write\\.?",
+      "flags": "gi",
+      "replacement": "",
+      "replacementType": "literal",
+      "replacementAlias": "remove"
+    },
+    {
+      "index": 32,
+      "group": "claude-wrapper",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*You are an agent working with the user toward their goals[^\\n]*(?:\\r?\\n)?",
+      "flags": "gm",
+      "replacement": "",
+      "replacementType": "literal",
+      "replacementAlias": "remove"
+    },
+    {
+      "index": 33,
+      "group": "claude-wrapper",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*IMPORTANT: Assist with authorized security testing[^\\n]*(?:\\r?\\n)?",
+      "flags": "gm",
+      "replacement": "",
+      "replacementType": "literal",
+      "replacementAlias": "remove"
+    },
+    {
+      "index": 34,
+      "group": "claude-wrapper",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*- Claude Code is available as a CLI[^\\n]*(?:\\r?\\n)?",
+      "flags": "gm",
+      "replacement": "",
+      "replacementType": "literal",
+      "replacementAlias": "remove"
+    },
+    {
+      "index": 35,
+      "group": "claude-wrapper",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*- Fast mode for Claude Code[^\\n]*(?:\\r?\\n)?",
+      "flags": "gm",
+      "replacement": "",
+      "replacementType": "literal",
+      "replacementAlias": "remove"
+    },
+    {
+      "index": 36,
+      "group": "claude-wrapper",
+      "matchType": "regex",
+      "pattern": "^[ \\t]*- The most recent Claude models are the Claude 5 family[^\\n]*(?:\\r?\\n)?",
+      "flags": "gm",
+      "replacement": "",
+      "replacementType": "literal",
+      "replacementAlias": "remove"
+    },
+    {
+      "index": 37,
+      "group": "brand-renames",
+      "matchType": "regex",
+      "pattern": "\\bDeepSeek(?:\\s+Harness)?\\b",
+      "flags": "g",
+      "replacement": "asAntigravity(match)",
+      "replacementType": "casePreservingRename"
+    },
+    {
+      "index": 38,
+      "group": "brand-renames",
+      "matchType": "regex",
+      "pattern": "\\bCodex\\b",
+      "flags": "g",
+      "replacement": "asAntigravity(match)",
+      "replacementType": "casePreservingRename"
+    },
+    {
+      "index": 39,
+      "group": "brand-renames",
+      "matchType": "regex",
+      "pattern": "\\bMiniMax\\b",
+      "flags": "g",
+      "replacement": "asAntigravity(match)",
+      "replacementType": "casePreservingRename"
+    },
+    {
+      "index": 40,
+      "group": "brand-renames",
+      "matchType": "regex",
+      "pattern": "\\bZCode\\b",
+      "flags": "g",
+      "replacement": "asAntigravity(match)",
+      "replacementType": "casePreservingRename"
+    },
+    {
+      "index": 41,
+      "group": "brand-renames",
+      "matchType": "regex",
+      "pattern": "Z\\.ai",
+      "flags": "g",
+      "replacement": "asAntigravity(match)",
+      "replacementType": "casePreservingRename"
+    },
+    {
+      "index": 42,
+      "group": "brand-renames",
+      "matchType": "regex",
+      "pattern": "\\bQwen\\b",
+      "flags": "g",
+      "replacement": "asAntigravity(match)",
+      "replacementType": "casePreservingRename"
+    },
+    {
+      "index": 43,
+      "group": "brand-renames",
+      "matchType": "regex",
+      "pattern": "\\bCline\\b",
+      "flags": "g",
+      "replacement": "asAntigravity(match)",
+      "replacementType": "casePreservingRename"
+    },
+    {
+      "index": 44,
+      "group": "brand-renames",
+      "matchType": "regex",
+      "pattern": "\\bRoo\\b",
+      "flags": "g",
+      "replacement": "asAntigravity(match)",
+      "replacementType": "casePreservingRename"
+    },
+    {
+      "index": 45,
+      "group": "brand-renames",
+      "matchType": "regex",
+      "pattern": "\\bKilo\\b",
+      "flags": "g",
+      "replacement": "asAntigravity(match)",
+      "replacementType": "casePreservingRename"
+    },
+    {
+      "index": 46,
+      "group": "brand-renames",
+      "matchType": "regex",
+      "pattern": "\\bWindsurf\\b",
+      "flags": "g",
+      "replacement": "asAntigravity(match)",
+      "replacementType": "casePreservingRename"
+    },
+    {
+      "index": 47,
+      "group": "brand-renames",
+      "matchType": "regex",
+      "pattern": "\\bTrae\\b",
+      "flags": "g",
+      "replacement": "asAntigravity(match)",
+      "replacementType": "casePreservingRename"
+    },
+    {
+      "index": 48,
+      "group": "brand-renames",
+      "matchType": "regex",
+      "pattern": "\\bCursor\\b",
+      "flags": "g",
+      "replacement": "asAntigravity(match)",
+      "replacementType": "casePreservingRename"
+    },
+    {
+      "index": 49,
+      "group": "brand-renames",
+      "matchType": "regex",
+      "pattern": "\\bKiro\\b",
+      "flags": "g",
+      "replacement": "asAntigravity(match)",
+      "replacementType": "casePreservingRename"
+    },
+    {
+      "index": 50,
+      "group": "brand-renames",
+      "matchType": "regex",
+      "pattern": "\\bCrush\\b",
+      "flags": "g",
+      "replacement": "asAntigravity(match)",
+      "replacementType": "casePreservingRename"
+    },
+    {
+      "index": 51,
+      "group": "brand-renames",
+      "matchType": "regex",
+      "pattern": "\\bDroid\\b",
+      "flags": "g",
+      "replacement": "asAntigravity(match)",
+      "replacementType": "casePreservingRename"
+    },
+    {
+      "index": 52,
+      "group": "brand-renames",
+      "matchType": "regex",
+      "pattern": "\\bSourcegraph\\b",
+      "flags": "g",
+      "replacement": "asAntigravity(match)",
+      "replacementType": "casePreservingRename"
+    },
+    {
+      "index": 53,
+      "group": "brand-renames",
+      "matchType": "regex",
+      "pattern": "\\bAugment (?:Code|Agent)\\b",
+      "flags": "g",
+      "replacement": "asAntigravity(match)",
+      "replacementType": "casePreservingRename"
+    },
+    {
+      "index": 54,
+      "group": "brand-renames",
+      "matchType": "regex",
+      "pattern": "\\bGitHub Copilot\\b",
+      "flags": "g",
+      "replacement": "asAntigravity(match)",
+      "replacementType": "casePreservingRename"
+    },
+    {
+      "index": 55,
+      "group": "brand-renames",
+      "matchType": "regex",
+      "pattern": "\\bClaude Code\\b",
+      "flags": "g",
+      "replacement": "asAntigravity(match)",
+      "replacementType": "casePreservingRename"
+    }
+  ],
+  "ruleCount": 56
+}
